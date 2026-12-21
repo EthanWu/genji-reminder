@@ -7,9 +7,21 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: Request) {
   const denied = await requireApiAccess(req); if (denied) return denied;
   try {
-    const rows = await getSql()`SELECT data,revision FROM records ORDER BY updated_at DESC`;
-    return Response.json({records: rows.map(x => ({...x.data, revision:x.revision}))});
-  } catch { return Response.json({error:'暂时无法读取资源，请稍后重试。输入不会被清空。'},{status:503}); }
+    const sql = getSql();
+    const [meta] = await sql`SELECT count(*)::text || ':' || coalesce(max(updated_at)::text, '') || ':' || coalesce(sum(revision)::text, '0') AS ver FROM records`;
+    const etag = `W/"${meta?.ver ?? '0::0'}"`;
+    if (req.headers.get('if-none-match') === etag) {
+      return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'private, no-cache' } });
+    }
+    const rows = await sql`SELECT data,revision FROM records ORDER BY updated_at DESC`;
+    return Response.json(
+      {records: rows.map(x => ({...x.data, revision:x.revision}))},
+      {headers: { ETag: etag, 'Cache-Control': 'private, no-cache' }},
+    );
+  } catch (err) {
+    console.error('[api/records GET]', err);
+    return Response.json({error:'暂时无法读取资源，请稍后重试。输入不会被清空。'},{status:503});
+  }
 }
 
 export async function POST(req: Request) {
@@ -44,7 +56,10 @@ export async function POST(req: Request) {
     ` : await save;
     if (!rows.length) return Response.json({error:'这条记录已被更新，请刷新后再编辑；当前输入仍然保留。'},{status:409});
     return Response.json({record:{...item,revision:rows[0].revision}});
-  } catch { return Response.json({error:'保存失败，请重试。当前输入已保留。'},{status:503}); }
+  } catch (err) {
+    console.error('[api/records POST]', err);
+    return Response.json({error:'保存失败，请重试。当前输入已保留。'},{status:503});
+  }
 }
 
 export async function DELETE(req: Request) {
@@ -55,5 +70,8 @@ export async function DELETE(req: Request) {
     const rows = await getSql()`DELETE FROM records WHERE id=${id} AND revision=${revision} RETURNING id`;
     if (!rows.length) return Response.json({error:'记录已变更，请刷新后再试'},{status:409});
     return Response.json({ok:true});
-  } catch { return Response.json({error:'删除失败'},{status:503}); }
+  } catch (err) {
+    console.error('[api/records DELETE]', err);
+    return Response.json({error:'删除失败'},{status:503});
+  }
 }

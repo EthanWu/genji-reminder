@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SignOutButton } from "@clerk/nextjs";
 import { WorkspaceHome } from "@/components/workspace-home";
 import { ResourceEditor, ResourceFacts } from "@/components/resource-editor";
@@ -192,30 +192,46 @@ export default function Home({viaSms = false}: {viaSms?: boolean}) {
     resourceIds: item.resourceIds || (item.resourceId ? [item.resourceId] : []),
     scheduleIds: item.scheduleIds || [],
   });
-  async function refresh() {
-    setLoading(true);
+  const etagRef = useRef("");
+  const lastRefreshRef = useRef(0);
+  async function refresh(opts?: { force?: boolean; silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     try {
-      const r = await fetch("/api/records");
+      const headers: HeadersInit | undefined =
+        !opts?.force && etagRef.current ? { "If-None-Match": etagRef.current } : undefined;
+      const r = await fetch("/api/records", { headers });
+      lastRefreshRef.current = Date.now();
+      if (r.status === 304) {
+        setErr("");
+        return;
+      }
       const d = (await r.json()) as { error: string; records: RecordItem[] };
       if (!r.ok) throw Error(d.error);
+      const nextEtag = r.headers.get("etag");
+      if (nextEtag) etagRef.current = nextEtag;
       setItems(d.records.map(normalize));
       setErr("");
     } catch (e) {
       setErr((e as Error).message);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }
   useEffect(() => {
     fetch("/api/bootstrap", { method: "POST" })
-      .then(() => refresh())
-      .catch(() => refresh());
+      .then(() => refresh({ force: true }))
+      .catch(() => refresh({ force: true }));
     fetch("/api/ai")
       .then((r) => r.json() as Promise<{ ready: boolean }>)
       .then((d) => setApiReady(d.ready))
       .catch(() => {});
-    const timer = setInterval(() => refresh(), 60000);
-    return () => clearInterval(timer);
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastRefreshRef.current < 30000) return;
+      void refresh({ silent: true });
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
   useEffect(() => {
     if (typeof window === "undefined" || !("Notification" in window)) {
@@ -300,9 +316,10 @@ export default function Home({viaSms = false}: {viaSms?: boolean}) {
         d = (await r.json()) as { error: string; record: RecordItem };
       if (!r.ok) throw Error(d.error);
       const saved = normalize(d.record);
+      etagRef.current = "";
       setItems((prev) => [saved, ...prev.filter((i) => i.id !== item.id)]);
       if (detail?.id === item.id) setDetail(saved);
-      if (item.kind === "resource" && item.projectEnabled) await refresh();
+      if (item.kind === "resource" && item.projectEnabled) await refresh({ force: true });
       if (close) setEdit(null);
       notify("已保存");
       return true;
@@ -323,6 +340,7 @@ export default function Home({viaSms = false}: {viaSms?: boolean}) {
         }),
         d = (await r.json()) as { error?: string };
       if (!r.ok) throw Error(d.error || "删除失败");
+      etagRef.current = "";
       setItems((prev) => prev.filter((i) => i.id !== item.id));
       if (detail?.id === item.id) {
         setDetail(null);
@@ -689,7 +707,7 @@ export default function Home({viaSms = false}: {viaSms?: boolean}) {
           {err && (
             <div className="notice error">
               {err}
-              <Button variant="outline" onClick={refresh}>
+              <Button variant="outline" onClick={() => void refresh({ force: true })}>
                 重试
               </Button>
             </div>

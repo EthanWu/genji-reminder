@@ -5,5 +5,8 @@ export async function POST(req: Request) {
   try {
     await getSql()`SELECT 1 FROM records LIMIT 1`;
     return Response.json({ok:true});
-  } catch { return Response.json({error:'工作台初始化失败，请重试'},{status:503}); }
+  } catch (err) {
+    console.error('[api/bootstrap POST]', err);
+    return Response.json({error:'工作台初始化失败，请重试'},{status:503});
+  }
 }
